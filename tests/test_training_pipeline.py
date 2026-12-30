@@ -714,6 +714,24 @@ def test_exam_stratified_first_frac_and_sym_exam_actor_parity() -> None:
     assert abs(fa.pack.current_lr() - float(fa.pack.lr_cur_t[0].item())) < 1e-9
 
 
+def test_bones_seed_resampled_frame_count_is_exact() -> None:
+    """120 Hz -> 50 Hz frame counts must not lose a frame to floating-point rounding."""
+    from scripts.prepare_bones_seed import G1_JOINT_NAMES, decode_and_resample_csv_bytes, num_resampled_frames
+
+    # Lengths from the canonical BONES-SEED library (floating-point floor gives one frame less)
+    assert [num_resampled_frames(n) for n in (1165, 8593, 8833)] == [486, 3581, 3681]
+    for n in range(2, 20000):
+        k = num_resampled_frames(n) - 1
+        assert k * 120 <= (n - 1) * 50 < (k + 1) * 120
+
+    root = ["root_translateX", "root_translateY", "root_translateZ", "root_rotateX", "root_rotateY", "root_rotateZ"]
+    header = ",".join(["Frame", *root, *(f"{j}_dof" for j in G1_JOINT_NAMES)])
+    rows = [",".join([str(i), str(float(i)), *["0"] * 34]) for i in range(1165)]
+    ref, n_src = decode_and_resample_csv_bytes("\n".join([header, *rows]).encode())
+    assert n_src == 1165 and ref.shape == (486, 71)
+    assert abs(float(ref[-1, 0]) - 11.64) < 0.01  # last output frame is the last source frame
+
+
 def test_canonical_cli_defaults_launcher_and_eval_aliases(tmp_path: Path) -> None:
     """Verify CLI defaults, canonical configs/train.sh flags (--iters 35000), and eval/prior script aliases."""
     ap = build_argparser()

@@ -73,6 +73,7 @@ DEFAULT_FINGERPRINT_JSON = REPO_ROOT / "results" / "bones_seed_129514_fingerprin
 
 SOURCE_FPS = 120.0
 CONTROL_DT = 0.02
+CONTROL_HZ = 50
 REF_DIM = 71
 
 
@@ -207,6 +208,15 @@ def _gradient_fd(x: np.ndarray, dt: float) -> np.ndarray:
     return g
 
 
+def num_resampled_frames(n_source: int, source_fps: float = SOURCE_FPS) -> int:
+    """Number of 50 Hz frames covering `n_source` source frames.
+
+    Uses integer arithmetic: `floor((n - 1) / fps / 0.02)` rounds down one frame too far for some clips
+    whose duration is an exact multiple of 20 ms (e.g. 1,165 frames at 120 Hz -> 486, not 485).
+    """
+    return (int(n_source) - 1) * CONTROL_HZ // int(source_fps) + 1
+
+
 def decode_and_resample_csv_bytes(payload: bytes, source_fps: float = SOURCE_FPS) -> tuple[np.ndarray, int]:
     """Decode one BONES-SEED 120 Hz G1 CSV payload -> (float16 `[T_50hz, 71]`, source_frames)."""
     from scipy.spatial.transform import Rotation
@@ -239,7 +249,7 @@ def decode_and_resample_csv_bytes(payload: bytes, source_fps: float = SOURCE_FPS
     q_in = np.deg2rad(arr[:, [col_idx[c] for c in joint_cols]])
 
     # Exact 50 Hz frame count matching MimicNow & canonical BONES-SEED 129,514 fingerprint
-    n_out = int(np.floor(((n_in - 1) / source_fps) / CONTROL_DT)) + 1
+    n_out = num_resampled_frames(n_in, source_fps)
     if n_out < 2:
         raise ValueError(f"Resampled clip has fewer than 2 frames ({n_out})")
 
@@ -407,7 +417,7 @@ def cmd_pack(args: argparse.Namespace) -> None:
     offset = 0
     for p in selected_paths:
         src_n = source_frames[p]
-        n_out = int(np.floor(((src_n - 1) / SOURCE_FPS) / CONTROL_DT)) + 1
+        n_out = num_resampled_frames(src_n)
         names.append(Path(p).stem)
         starts.append(offset)
         lengths.append(n_out)

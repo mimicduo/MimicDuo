@@ -370,21 +370,40 @@ def _bwd_inject_gr_sc_kernel(
     BAD_ptr,
     RSCALE_ptr,
     SC_DQ_ptr,
+    Q_POST_ptr,
+    Q_REF_ptr,
     GR_ptr,
     GQ_ptr,
+    Q_SCALE,
+    Q_DEADZONE,
     HAS_SC: tl.constexpr,
+    HAS_QTRACK: tl.constexpr,
 ):
     w = tl.program_id(0).to(tl.int64)
     bad = tl.load(BAD_ptr + w) != 0
     rscale = tl.load(RSCALE_ptr)
     gr = tl.where(bad, 0.0, rscale)
     tl.store(GR_ptr + w, gr)
-    if HAS_SC:
+    if HAS_SC or HAS_QTRACK:
         o32 = tl.arange(0, 32)
         m29 = o32 < 29
         gq = tl.load(GQ_ptr + w * 36 + 7 + o32, mask=m29, other=0.0)
-        sc = tl.load(SC_DQ_ptr + w * 29 + o32, mask=m29, other=0.0)
-        tl.store(GQ_ptr + w * 36 + 7 + o32, gq - sc * gr, mask=m29)
+        sc_dq = tl.zeros((32,), dtype=tl.float32)
+        if HAS_SC:
+            sc_dq = tl.load(SC_DQ_ptr + w * 29 + o32, mask=m29, other=0.0)
+        dq = sc_dq
+        if HAS_QTRACK:
+            q_cur = tl.load(Q_POST_ptr + w * 36 + 7 + o32, mask=m29, other=0.0)
+            q_ref = tl.load(Q_REF_ptr + w * 36 + 7 + o32, mask=m29, other=0.0)
+            err = q_cur - q_ref
+            # Deadzone Huber barrier (deadzone=Q_DEADZONE, Huber slope cap=0.35 rad)
+            # with strict SC priority (zeroed when opposing active capsule self-collision grad)
+            excess = tl.minimum(tl.maximum(tl.abs(err) - Q_DEADZONE, 0.0), 0.35)
+            q_dq = Q_SCALE * tl.where(err >= 0.0, excess, -excess)
+            if HAS_SC:
+                q_dq = tl.where(sc_dq * q_dq < 0.0, 0.0, q_dq)
+            dq = dq + q_dq
+        tl.store(GQ_ptr + w * 36 + 7 + o32, gq - dq * gr, mask=m29)
 
 
 class MimicDuoTrainer:
@@ -710,6 +729,10 @@ class MimicDuoTrainer:
                 branch_clean_physics=False,
                 device=dev,
             )
+
+        # Actor-only deadzone joint-angle tracking barrier (fused into _bwd_inject_gr_sc_kernel)
+        self.w_q_track = float(getattr(args, "w_q_track", 0.0))
+        self.q_track_deadzone = float(getattr(args, "q_track_deadzone", 0.18))
 
         # Native Analytic CUDA Capsule Self-Collision
         sc_bin = getattr(args, "sc_bin", None) or str(DEFAULT_SC_BIN)
@@ -1785,15 +1808,23 @@ class MimicDuoTrainer:
 
         gq_tot, gv_tot = sim._get_adj_tot_scratch(w, dev)
         has_sc = self.sc_cost is not None and self._sc_dq_all is not None
+        has_qtrack = self.w_q_track > 0.0
+        q_track_scale = float(self.w_q_track * self.task.max_reward)
+        q_track_dz = float(self.q_track_deadzone)
 
         for k in range(h - 1, -1, -1):
             _bwd_inject_gr_sc_kernel[(w,)](
                 self.bad_all[k].view(torch.uint8),
                 rscale_f,
                 self._sc_dq_all[k] if (has_sc and self._sc_dq_all is not None) else self._dummy_f32,
+                self.q_post[k],
+                self._bones_qpos[k],
                 self.gr_k,
                 self.gq,
+                q_track_scale,
+                q_track_dz,
                 HAS_SC=1 if has_sc else 0,
+                HAS_QTRACK=1 if has_qtrack else 0,
                 num_warps=2,
             )
 

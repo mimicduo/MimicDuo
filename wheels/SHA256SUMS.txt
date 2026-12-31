@@ -1,2 +1,2 @@
 4ca0fb69c05c93a335d78280c695d6116da7b73185f248f52f5be90ef541ee52  motrixgrad-0.1.0-py3-none-any.whl
-c32eeb226a52e7b27bee313aafbb9396f40d3ab46f13878c0cc1dcad08755034  motrixgrad_g1_cu13-0.1.0-py3-none-manylinux_2_28_x86_64.whl
+776178d2a5c5e5251f06d2668f858e2ead5bf924d4db603aaff0c207cbab6116  motrixgrad_g1_cu13-0.1.0-py3-none-manylinux_2_28_x86_64.whl
